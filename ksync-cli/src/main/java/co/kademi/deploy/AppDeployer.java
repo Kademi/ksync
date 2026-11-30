@@ -7,6 +7,7 @@ import co.kademi.sync.KSync3;
 import co.kademi.sync.commands.PublishCommand;
 import co.kademi.sync.KSync3Utils;
 import co.kademi.sync.KSyncUtils;
+import co.kademi.sync.SetupException;
 import static co.kademi.sync.KSyncUtils.writeLoginProps;
 import io.milton.common.Path;
 import io.milton.event.EventManagerImpl;
@@ -120,6 +121,13 @@ public class AppDeployer {
 
         KSyncUtils.withDir((File dir) -> {
             PublishManifest manifest = PublishManifest.load(dir);
+            PublishManifest.Target target = null;
+            if (cmd.target != null) {
+                if (manifest == null) {
+                    throw new SetupException("--target " + cmd.target + " needs a " + PublishManifest.FILE + " with a [targets." + cmd.target + "] table in " + dir.getAbsolutePath());
+                }
+                target = manifest.target(cmd.target);
+            }
             File configDir = new File(dir, ".ksync");
             configDir.mkdirs();
 
@@ -156,6 +164,11 @@ public class AppDeployer {
                 d.report = cmd.report;
                 d.retries = cmd.retries;
                 d.manifest = manifest;
+                if (manifest != null) {
+                    manifest.warnings.forEach(log::warn);
+                    d.results.warnings.addAll(manifest.warnings);
+                }
+                d.target = target;
                 d.ignores = ignores;
 
                 log.debug("---- OPTIONS ----");
@@ -196,6 +209,8 @@ public class AppDeployer {
     private boolean force;
     private int retries;
     private PublishManifest manifest;
+    private PublishManifest.Target target; // null without --target
+    private final Set<String> targetMatched = new HashSet<>();
     private Throwable syncFailure;
     private int missingRounds;
     private final Set<String> needsMarketItem = new HashSet<>();
@@ -271,6 +286,15 @@ public class AppDeployer {
         } else {
             for (PublishManifest.Tier tier : manifest.tiers) {
                 upSyncMarketplaceDir(new File(rootDir, tier.dir), tier.type.equals("theme"), tier.type.equals("app"), tier.type.equals("recipe"), tier.first);
+            }
+        }
+        if (target != null) {
+            // A misspelt name would otherwise put that app on, or leave it off, the target without a word
+            List<String> unmatched = new ArrayList<>(target.include);
+            unmatched.addAll(target.exclude);
+            unmatched.removeAll(targetMatched);
+            if (!unmatched.isEmpty()) {
+                results.warnings.add(PublishManifest.FILE + " target names " + unmatched + ", but there is no such folder in any tier");
             }
         }
 
@@ -847,24 +871,26 @@ public class AppDeployer {
     }
 
     private boolean isProcess(File appDir) {
-        if (appIds == null || appIds.isEmpty()) {
-            return true;
+        boolean inTarget = true;
+        if (target != null) {
+            List<String> included = matching(target.include, appDir);
+            List<String> excluded = matching(target.exclude, appDir);
+            targetMatched.addAll(included);
+            targetMatched.addAll(excluded);
+            inTarget = !included.isEmpty() && excluded.isEmpty();
         }
-        for (String s : appIds) {
-            if (s.startsWith("/")) {
-                String dirName = s.substring(1);
-                if (appDir.getParentFile().getName().equals(dirName)) {
-                    return true;
-                }
-            }
-            if (s.equals("*")) {
-                return true;
-            }
-            if (s.equals(appDir.getName())) {
-                return true;
+        return inTarget && (appIds == null || appIds.isEmpty() || !matching(appIds, appDir).isEmpty());
+    }
+
+    /** @return those of ids that name appDir: * for everything, /dir for every folder in dir, or the folder's own name */
+    static List<String> matching(List<String> ids, File appDir) {
+        List<String> named = new ArrayList<>();
+        for (String s : ids) {
+            if (s.equals("*") || s.equals(appDir.getName()) || (s.startsWith("/") && appDir.getParentFile().getName().equals(s.substring(1)))) {
+                named.add(s);
             }
         }
-        return false;
+        return named;
     }
 
     private String getLocalHash(String appName, String versionName, File localRootDir) {

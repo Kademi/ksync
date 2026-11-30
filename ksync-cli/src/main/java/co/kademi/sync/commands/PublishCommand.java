@@ -12,6 +12,8 @@ import picocli.CommandLine.Option;
             "",
             "A ksync.toml in the folder sets the order: its tiers are published top to bottom, and each tier's first entries before the rest of it. Without one, the order is themes, apps, libs, recipes.",
             "",
+            "With --target, only what --appids names, that target's include list names and its exclude list does not name is published.",
+            "",
             "Exits 1 when anything still failed after its retries."})
 public class PublishCommand extends ConnectedCommand {
 
@@ -21,6 +23,10 @@ public class PublishCommand extends ConnectedCommand {
     @Option(names = {"-a", "--appids"}, required = true, paramLabel = "<ids>", split = "\\s*,\\s*",
             description = "Which apps to publish. Asterisk for all; or a comma separated list of ids; or absolute paths, eg * ; or /libs; or leadman-lib, payment-lib")
     public List<String> appIds;
+
+    @Option(names = {"--target"}, paramLabel = "<name>",
+            description = "Publish only what the [targets.<name>] table in ksync.toml includes and does not exclude, eg a cluster with a cut-down marketplace")
+    public String target;
 
     @Option(names = {"-f", "--force"}, description = "Update already published apps")
     public boolean force;

@@ -26,8 +26,9 @@ final class PublishManifest {
 
     static final String FILE = "ksync.toml";
     static final List<String> TYPES = Arrays.asList("app", "lib", "theme", "recipe");
-    private static final Set<String> TOP_KEYS = new HashSet<>(Arrays.asList("concurrency", "tiers"));
+    private static final Set<String> TOP_KEYS = new HashSet<>(Arrays.asList("concurrency", "tiers", "targets"));
     private static final Set<String> TIER_KEYS = new HashSet<>(Arrays.asList("dir", "type", "first"));
+    private static final Set<String> TARGET_KEYS = new HashSet<>(Arrays.asList("include", "exclude"));
 
     static final class Tier {
 
@@ -42,10 +43,27 @@ final class PublishManifest {
         }
     }
 
-    final List<Tier> tiers;
+    /** A [targets.name] table: what it includes less what it excludes, each in the same form as --appids */
+    static final class Target {
 
-    private PublishManifest(List<Tier> tiers) {
+        final List<String> include;
+        final List<String> exclude;
+
+        Target(List<String> include, List<String> exclude) {
+            this.include = include;
+            this.exclude = exclude;
+        }
+    }
+
+    final List<Tier> tiers;
+    final Map<String, Target> targets;
+    /** Keys this version does not know, eg from a newer ksync, reported but not refused */
+    final List<String> warnings;
+
+    private PublishManifest(List<Tier> tiers, Map<String, Target> targets, List<String> warnings) {
         this.tiers = tiers;
+        this.targets = targets;
+        this.warnings = warnings;
     }
 
     /** @return null without a ksync.toml in dir, which keeps publish's built in order */
@@ -65,7 +83,7 @@ final class PublishManifest {
             throw fail("line " + e.position().line() + ": " + e.getMessage());
         }
 
-        // Refused rather than ignored: a misspelt "first" would silently lose the order it exists for
+        // Warned rather than refused, so a key added by a newer ksync does not break an older jar's publish
         Map<String, Integer> unknown = new TreeMap<>();
         unknownKeys(toml, TOP_KEYS, "", unknown);
         TomlArray tierArray = toml.isArray("tiers") ? toml.getArray("tiers") : null;
@@ -75,10 +93,21 @@ final class PublishManifest {
         for (int i = 0; tierArray != null && i < tierArray.size(); i++) {
             unknownKeys(tierArray.getTable(i), TIER_KEYS, "tiers.", unknown);
         }
+        TomlTable targetTable = toml.isTable("targets") ? toml.getTable("targets") : null;
+        if (toml.contains("targets") && targetTable == null) {
+            throw fail("targets must be [targets.<name>] tables");
+        }
+        for (String name : targetTable == null ? Collections.<String>emptySet() : targetTable.keySet()) {
+            if (!targetTable.isTable(Collections.singletonList(name))) {
+                throw fail("targets." + name + " must be a [targets." + name + "] table");
+            }
+            unknownKeys(targetTable.getTable(Collections.singletonList(name)), TARGET_KEYS, "targets." + name + ".", unknown);
+        }
+        List<String> warnings = new ArrayList<>();
         if (!unknown.isEmpty()) {
             List<String> named = new ArrayList<>();
             unknown.forEach((key, line) -> named.add(key + " (line " + line + ")"));
-            throw fail("unknown key" + (unknown.size() > 1 ? "s" : "") + ": " + String.join(", ", named));
+            warnings.add(FILE + ": ignoring unknown key" + (unknown.size() > 1 ? "s" : "") + ": " + String.join(", ", named));
         }
 
         Object concurrency = toml.get("concurrency");
@@ -107,7 +136,48 @@ final class PublishManifest {
             }
             tiers.add(tier);
         }
-        return new PublishManifest(Collections.unmodifiableList(tiers));
+
+        Map<String, Target> targets = new TreeMap<>();
+        for (String name : targetTable == null ? Collections.<String>emptySet() : targetTable.keySet()) {
+            TomlTable t = targetTable.getTable(Collections.singletonList(name));
+            List<String> include = names(t, name, "include");
+            if (include.isEmpty()) {
+                throw fail("targets." + name + " needs an include list of names, eg include = [\"/libs\", \"KCommerce2\"]");
+            }
+            targets.put(name, new Target(include, names(t, name, "exclude")));
+        }
+        return new PublishManifest(Collections.unmodifiableList(tiers), Collections.unmodifiableMap(targets), Collections.unmodifiableList(warnings));
+    }
+
+    private static List<String> names(TomlTable t, String target, String key) {
+        if (!t.contains(key)) {
+            return Collections.emptyList();
+        }
+        TomlArray array = t.isArray(key) ? t.getArray(key) : null;
+        if (array == null || !all(array, TomlArray::isString)) {
+            throw fail("targets." + target + " has an " + key + " that is not a list of names");
+        }
+        List<String> ids = new ArrayList<>();
+        for (int i = 0; i < array.size(); i++) {
+            String id = array.getString(i).trim();
+            if (id.isEmpty()) {
+                throw fail("targets." + target + " lists a blank name in " + key);
+            }
+            if (ids.contains(id)) {
+                throw fail("targets." + target + " lists \"" + id + "\" twice in " + key);
+            }
+            ids.add(id);
+        }
+        return Collections.unmodifiableList(ids);
+    }
+
+    /** @return the named target, refusing a name the file does not define */
+    Target target(String name) {
+        Target target = targets.get(name);
+        if (target == null) {
+            throw fail("there is no [targets." + name + "]" + (targets.isEmpty() ? "" : "; it defines " + String.join(", ", targets.keySet())));
+        }
+        return target;
     }
 
     private static Tier tier(TomlTable t) {

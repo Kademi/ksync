@@ -70,8 +70,6 @@ public class PublishManifestTest {
     @Test
     public void refusesWhatKsyncGoRefuses() throws Exception {
         String[][] cases = {
-            {"[[tiers]]\ndir = \"libs\"\ntype = \"lib\"\nfrist = [\"admin-lib\"]\n", "unknown key: tiers.frist (line 4)"},
-            {"wat = 1\n[[tiers]]\ndir = \"libs\"\ntype = \"lib\"\nnope = 2\n", "unknown keys: tiers.nope (line 5), wat (line 1)"},
             {"concurrency = 2\n", "no tiers"},
             {"", "no tiers"},
             {"[[tiers]]\ntype = \"app\"\n", "tier 1: no dir"},
@@ -91,6 +89,57 @@ public class PublishManifestTest {
             String message = refusal(c[0]);
             assertTrue(message + " should mention " + c[1], message.contains(c[1]));
         }
+    }
+
+    @Test
+    public void unknownKeysAreWarnedNotRefused() throws Exception {
+        PublishManifest m = PublishManifest.load(write("wat = 1\n[[tiers]]\ndir = \"libs\"\ntype = \"lib\"\nfrist = [\"admin-lib\"]\n"));
+        assertEquals(1, m.tiers.size());
+        assertEquals(Collections.singletonList("ksync.toml: ignoring unknown keys: tiers.frist (line 5), wat (line 1)"), m.warnings);
+        assertTrue(PublishManifest.load(write(MARKETPLACE)).warnings.isEmpty());
+    }
+
+    @Test
+    public void targetsLoadAndAnUnknownOneIsRefused() throws Exception {
+        PublishManifest m = PublishManifest.load(write(MARKETPLACE + "\n[targets.dlite]\ninclude = [\"/libs\", \"KCommerce2\"]\n"
+                + "\n[targets.lean]\ninclude = [\"/apps\"]\nexclude = [\"Xero\", \"Slack\"]\n"));
+        assertEquals(Arrays.asList("/libs", "KCommerce2"), m.target("dlite").include);
+        assertTrue(m.target("dlite").exclude.isEmpty());
+        assertEquals(Arrays.asList("Xero", "Slack"), m.target("lean").exclude);
+        try {
+            m.target("dlit");
+            fail("accepted an undefined target");
+        } catch (SetupException ex) {
+            assertTrue(ex.getMessage(), ex.getMessage().contains("no [targets.dlit]; it defines dlite, lean"));
+        }
+    }
+
+    @Test
+    public void refusesBadTargets() throws Exception {
+        String[][] cases = {
+            {"targets = \"dlite\"\n", "targets must be [targets.<name>] tables"},
+            {"[targets]\ndlite = 1\n", "targets.dlite must be a [targets.dlite] table"},
+            {"[targets.dlite]\nincludes = [\"a\"]\n", "targets.dlite needs an include list"},
+            {"[targets.dlite]\n", "targets.dlite needs an include list"},
+            {"[targets.dlite]\ninclude = []\n", "targets.dlite needs an include list"},
+            {"[targets.dlite]\ninclude = \"KCommerce2\"\n", "has an include that is not a list of names"},
+            {"[targets.dlite]\nexclude = [\"Xero\"]\n", "targets.dlite needs an include list"},
+            {"[targets.dlite]\ninclude = [\" \"]\n", "blank name in include"},
+            {"[targets.dlite]\ninclude = [\"a\", \"a\"]\n", "lists \"a\" twice in include"},
+            {"[targets.dlite]\ninclude = [\"*\"]\nexclude = \"Xero\"\n", "has an exclude that is not a list of names"},
+            {"[targets.dlite]\ninclude = [\"*\"]\nexclude = [\"Xero\", \"Xero\"]\n", "lists \"Xero\" twice in exclude"},};
+        for (String[] c : cases) {
+            // A bare key after [[tiers]] would belong to the last tier
+            String message = refusal(c[0].startsWith("[") ? MARKETPLACE + "\n" + c[0] : c[0] + MARKETPLACE);
+            assertTrue(message + " should mention " + c[1], message.contains(c[1]));
+        }
+    }
+
+    @Test
+    public void matchingNamesEveryIdForTheFolder() {
+        File app = new File(new File("apps"), "KCommerce2");
+        assertEquals(Arrays.asList("*", "/apps", "KCommerce2"), AppDeployer.matching(Arrays.asList("*", "/apps", "KCommerce2", "/libs", "KCommerce"), app));
+        assertTrue(AppDeployer.matching(Arrays.asList("/libs", "admin-lib"), app).isEmpty());
     }
 
     @Test
