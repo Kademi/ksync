@@ -235,7 +235,8 @@ public class AppDeployer {
             client = new BearerHost(url.getHost(), "/", url.getPort(), user, oauth::accessToken, timeout);
         } else {
             client = new Host(url.getHost(), "/", url.getPort(), user, password, null, timeout, new java.util.concurrent.ConcurrentHashMap<>(), null);
-            if (cookies != null) {
+            // getCookies gives an empty map, not null, when there is no saved login, and -u needs Basic auth sent up front
+            if (cookies != null && !cookies.isEmpty()) {
                 client.getCookies().putAll(cookies);
                 client.setUsePreemptiveAuth(false);
             }
